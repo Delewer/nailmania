@@ -91,6 +91,7 @@ export const RATE_LIMIT_RULES = [
   { method: 'POST', pathname: '/api/auth/reset-password', scope: 'auth.reset', limit: 10, windowSeconds: 60 * 60 },
   { method: 'POST', pathname: '/api/promos/validate', scope: 'promos.validate', limit: 30, windowSeconds: 10 * 60 },
   { method: 'POST', pathname: '/api/events', scope: 'analytics.events', limit: 120, windowSeconds: 10 * 60 },
+  { method: 'POST', pathname: '/api/internal/stock-sync', scope: 'stock_sync.submit', limit: 120, windowSeconds: 10 * 60 },
   { method: 'POST', pathname: '/api/admin/uploads', scope: 'admin.upload', limit: 30, windowSeconds: 60 * 60 },
   {
     method: 'POST',

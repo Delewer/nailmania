@@ -11,6 +11,8 @@
 - `CF_ACCESS_TEAM_DOMAIN` и `CF_ACCESS_AUD` — настройки Cloudflare Access для административного API.
 - `AUTH_FINGERPRINT_SALT` — отдельный случайный secret длиной не менее 16 символов для session fingerprint и HMAC-защиты order idempotency intent.
 - `RATE_LIMIT_SECRET` — другой независимый случайный secret длиной не менее 16 символов.
+- `STOCK_SYNC_HMAC_SECRET` — отдельный случайный secret длиной не менее 32 символов для подписи stock-only snapshot от Windows-службы. Preview и production используют разные значения; production-значение хранится на компьютере магазина только в зашифрованном DPAPI-файле.
+- `STOCK_SYNC_AGENT_ID=microinvest-magazin-1` и `STOCK_SYNC_SOURCE_ID=microinvest` — точные несекретные идентификаторы разрешённого коннектора и источника. Endpoint работает fail-closed при их отсутствии или несовпадении.
 - `ANALYTICS_INDEX_SECRET` — отдельный случайный secret длиной не менее 16 символов для дневного анонимного HMAC индекса событий.
 - `CLOUDFLARE_ACCOUNT_ID` — 32-символьный ID аккаунта и `ANALYTICS_READ_TOKEN` — Secret только с правом `Account Analytics: Read` для административного event dashboard.
 - `TURNSTILE_SECRET_KEY` — production Turnstile secret; frontend отдельно получает соответствующий `VITE_TURNSTILE_SITE_KEY` во время build.
@@ -26,6 +28,8 @@ Preview получает собственные D1/R2 и тестовые provid
 На Resend Free действует общий лимит 3 000 transactional emails в месяц и 100 в день. Обычный заказ с письмом «получен» и последующим «подтверждён/отменён» расходует два письма; безопасный операционный ориентир — не более 40 таких заказов в пиковый день, оставляя запас для возвратов и сбросов пароля. Контролировать дневное и месячное использование следует в dashboard либо отдельным ops-мониторингом `GET /usage` с предупреждениями на 70% и 90%. Этот endpoint требует Full access key: такой ключ нельзя передавать Pages runtime, где остаётся только domain-scoped Sending key. Точное время сброса берётся из `resets_at`, а не зашивается в приложение.
 
 Pages Functions работают с R2 только через `PRODUCT_IMAGES`. S3 management credentials `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ACCOUNT_ID` и `R2_BUCKET` не нужны в Pages runtime и не должны быть доступны приложению; они используются только из отдельного локального maintenance-окружения для guarded R2-утилит. После maintenance удалить их из Pages secrets.
+
+Stock sync сначала разворачивается только в режиме `dry-run`: endpoint принимает подписанные `{sku, stock}`, сравнивает их с D1 и не изменяет товарные остатки. Microinvest-доступ выдаётся виртуальной учётной записи `NT SERVICE\NailmaniaStockSync` только на `SELECT` нужных колонок `Goods`, `Store` и `Objects`; `INSERT`, `UPDATE`, `DELETE` и `EXECUTE` явно запрещаются. Режим применения нельзя включать до сверки dry-run, отдельного review order/check workflow и принятого preview rollout.
 
 ## Readiness
 

@@ -1,0 +1,22 @@
+{
+  "sqlServer": "localhost",
+  "database": "NAIL",
+  "objectId": 2,
+  "expectedObjectName": "MAGAZIN",
+  "integratedSecurity": true,
+  "encryptSqlConnection": false,
+  "trustSqlServerCertificate": false,
+  "connectTimeoutSeconds": 5,
+  "commandTimeoutSeconds": 15,
+  "endpoint": "https://nailmania.md/api/internal/stock-sync",
+  "agentId": "microinvest-magazin-1",
+  "sourceId": "microinvest",
+  "pollSeconds": 300,
+  "requestTimeoutSeconds": 20,
+  "maxRows": 5000,
+  "maxAttempts": 3,
+  "allowHttpForLocalTest": false,
+  "secretsFile": "secrets.dat",
+  "logDirectory": "logs",
+  "logRetentionDays": 7
+}

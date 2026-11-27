@@ -18,6 +18,8 @@ ENVIRONMENT = "preview"
 NODE_VERSION = "24"
 PRODUCT_ANALYTICS_DATASET = "nailmania_product_events_preview"
 R2_PUBLIC_BASE_URL = "https://preview-images.nailmania.md"
+STOCK_SYNC_AGENT_ID = "microinvest-magazin-1"
+STOCK_SYNC_SOURCE_ID = "microinvest"
 TURNSTILE_HOSTNAMES = "d1-preview-bootstrap.nailmania.pages.dev"
 
 [[env.preview.d1_databases]]
@@ -45,6 +47,8 @@ ENVIRONMENT = "production"
 NODE_VERSION = "24"
 PRODUCT_ANALYTICS_DATASET = "nailmania_product_events_production"
 R2_PUBLIC_BASE_URL = "https://images.nailmania.md"
+STOCK_SYNC_AGENT_ID = "microinvest-magazin-1"
+STOCK_SYNC_SOURCE_ID = "microinvest"
 
 [[env.production.d1_databases]]
 binding = "DB"

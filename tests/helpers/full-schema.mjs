@@ -24,6 +24,7 @@ export const migrationNames = [
   '0021_order_reservations_without_cart_timer.sql',
   '0022_simplified_order_workflow.sql',
   '0023_order_customer_email_events.sql',
+  '0024_external_inventory_sync.sql',
 ];
 
 export const fullSchema = migrationNames.map((name) => readFileSync(

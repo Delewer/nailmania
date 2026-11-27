@@ -30,7 +30,7 @@ export function requireJsonContentType(request) {
   }
 }
 
-async function readBoundedBytes(request, maxBytes, tooLarge) {
+async function consumeBoundedBytes(request, maxBytes, tooLarge) {
   const declaredHeader = String(request.headers.get('content-length') || '').trim();
   if (/^\d+$/.test(declaredHeader) && Number(declaredHeader) > maxBytes) throw tooLarge();
   if (!request.body) return new Uint8Array();
@@ -63,29 +63,27 @@ async function readBoundedBytes(request, maxBytes, tooLarge) {
   return bytes;
 }
 
-export async function readBoundedJson(request, {
-  maxBytes,
-  requireObject = false,
-  invalidMessage = 'Request body must be valid JSON',
-} = {}) {
+export async function readBoundedBytes(request, { maxBytes } = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
-    throw new TypeError('readBoundedJson requires a positive maxBytes limit');
+    throw new TypeError('readBoundedBytes requires a positive maxBytes limit');
   }
-  requireJsonContentType(request);
   const tooLarge = () => requestError(
     'REQUEST_BODY_TOO_LARGE',
     `Request body exceeds the ${maxBytes}-byte limit`,
     413,
   );
-
-  let bytes;
   try {
-    bytes = await readBoundedBytes(request, maxBytes, tooLarge);
+    return await consumeBoundedBytes(request, maxBytes, tooLarge);
   } catch (error) {
     if (error?.code === 'REQUEST_BODY_TOO_LARGE') throw error;
-    throw requestError('INVALID_JSON', invalidMessage, 400);
+    throw requestError('INVALID_REQUEST_BODY', 'Request body could not be read', 400);
   }
+}
 
+export function parseJsonBytes(bytes, {
+  requireObject = false,
+  invalidMessage = 'Request body must be valid JSON',
+} = {}) {
   let body;
   try {
     const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -97,6 +95,25 @@ export async function readBoundedJson(request, {
     throw requestError('INVALID_JSON', invalidMessage, 400);
   }
   return body;
+}
+
+export async function readBoundedJson(request, {
+  maxBytes,
+  requireObject = false,
+  invalidMessage = 'Request body must be valid JSON',
+} = {}) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new TypeError('readBoundedJson requires a positive maxBytes limit');
+  }
+  requireJsonContentType(request);
+  let bytes;
+  try {
+    bytes = await readBoundedBytes(request, { maxBytes });
+  } catch (error) {
+    if (error?.code === 'REQUEST_BODY_TOO_LARGE') throw error;
+    throw requestError('INVALID_JSON', invalidMessage, 400);
+  }
+  return parseJsonBytes(bytes, { requireObject, invalidMessage });
 }
 
 export const handleApiError = (error) => {
