@@ -170,6 +170,22 @@ namespace Nailmania.StockSync
                 byte[] decoded = ProtectedData.Unprotect(ProtectedData.Protect(clear, entropy, DataProtectionScope.LocalMachine), entropy, DataProtectionScope.LocalMachine);
                 Assert(Crypto.FixedEquals(clear, decoded), "DPAPI mismatch");
             });
+            Test("service start modes fail closed", delegate
+            {
+                Assert(ServiceStartPlan.Parse(null) == ServiceStartMode.Loop, "null args must select loop mode");
+                Assert(ServiceStartPlan.Parse(new string[0]) == ServiceStartMode.Loop, "empty args must select loop mode");
+                Assert(ServiceStartPlan.Parse(new[] { "local-dry-run" }) == ServiceStartMode.LocalDryRun, "local one-shot mode mismatch");
+                Assert(ServiceStartPlan.Parse(new[] { "SERVER-DRY-RUN-ONCE" }) == ServiceStartMode.ServerDryRunOnce, "server one-shot mode mismatch");
+                Assert(!ServiceStartPlan.ShouldTransmit(ServiceStartMode.Loop, false), "disabled loop must not transmit");
+                Assert(ServiceStartPlan.ShouldTransmit(ServiceStartMode.Loop, true), "enabled loop must transmit");
+                Assert(!ServiceStartPlan.ShouldTransmit(ServiceStartMode.LocalDryRun, true), "local one-shot must never transmit");
+                Assert(ServiceStartPlan.ShouldTransmit(ServiceStartMode.ServerDryRunOnce, false), "explicit server one-shot must transmit");
+                Assert(!new Settings().TransmitEnabled, "transmission must default to disabled");
+                bool rejected = false;
+                try { ServiceStartPlan.Parse(new[] { "unexpected" }); }
+                catch (ArgumentException) { rejected = true; }
+                Assert(rejected, "unknown service start argument was accepted");
+            });
             Console.WriteLine("Self-tests: " + _passed + " passed, " + _failed + " failed.");
             return _failed == 0 ? 0 : 1;
         }

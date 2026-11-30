@@ -14,8 +14,8 @@ using System.Threading;
 [assembly: System.Reflection.AssemblyDescription("Read-only Microinvest stock connector")]
 [assembly: System.Reflection.AssemblyCompany("Nailmania")]
 [assembly: System.Reflection.AssemblyProduct("Nailmania Stock Sync")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 namespace Nailmania.StockSync
 {
@@ -28,7 +28,6 @@ namespace Nailmania.StockSync
             try
             {
                 CommandLine command = CommandLine.Parse(args);
-                if (!Environment.UserInteractive && command.Mode == "dry-run") command.Mode = "service";
                 if (command.Mode == "self-test") return SelfTests.Run();
 
                 string configPath = command.ConfigPath ?? Paths.DefaultConfigPath();
@@ -97,7 +96,8 @@ namespace Nailmania.StockSync
         public static void PrintUsage()
         {
             Console.WriteLine("Nailmania.StockSync.exe [dry-run|doctor|once|service|configure-secrets|self-test] [--config PATH]");
-            Console.WriteLine("No mode means local dry-run. once/service send a signed server-side dry-run only.");
+            Console.WriteLine("No mode means local dry-run. once sends one signed server-side dry-run.");
+            Console.WriteLine("service transmits only when transmitEnabled is true; SCM one-shot arguments are local-dry-run and server-dry-run-once.");
         }
     }
 
@@ -132,16 +132,17 @@ namespace Nailmania.StockSync
         [DataMember(Name = "connectTimeoutSeconds", Order = 9)] public int ConnectTimeoutSeconds { get; set; }
         [DataMember(Name = "commandTimeoutSeconds", Order = 10)] public int CommandTimeoutSeconds { get; set; }
         [DataMember(Name = "endpoint", Order = 11)] public string Endpoint { get; set; }
-        [DataMember(Name = "agentId", Order = 12)] public string AgentId { get; set; }
-        [DataMember(Name = "sourceId", Order = 13)] public string SourceId { get; set; }
-        [DataMember(Name = "pollSeconds", Order = 14)] public int PollSeconds { get; set; }
-        [DataMember(Name = "requestTimeoutSeconds", Order = 15)] public int RequestTimeoutSeconds { get; set; }
-        [DataMember(Name = "maxRows", Order = 16)] public int MaxRows { get; set; }
-        [DataMember(Name = "maxAttempts", Order = 17)] public int MaxAttempts { get; set; }
-        [DataMember(Name = "allowHttpForLocalTest", Order = 18)] public bool AllowHttpForLocalTest { get; set; }
-        [DataMember(Name = "secretsFile", Order = 19)] public string SecretsFile { get; set; }
-        [DataMember(Name = "logDirectory", Order = 20)] public string LogDirectory { get; set; }
-        [DataMember(Name = "logRetentionDays", Order = 21)] public int LogRetentionDays { get; set; }
+        [DataMember(Name = "transmitEnabled", Order = 12)] public bool TransmitEnabled { get; set; }
+        [DataMember(Name = "agentId", Order = 13)] public string AgentId { get; set; }
+        [DataMember(Name = "sourceId", Order = 14)] public string SourceId { get; set; }
+        [DataMember(Name = "pollSeconds", Order = 15)] public int PollSeconds { get; set; }
+        [DataMember(Name = "requestTimeoutSeconds", Order = 16)] public int RequestTimeoutSeconds { get; set; }
+        [DataMember(Name = "maxRows", Order = 17)] public int MaxRows { get; set; }
+        [DataMember(Name = "maxAttempts", Order = 18)] public int MaxAttempts { get; set; }
+        [DataMember(Name = "allowHttpForLocalTest", Order = 19)] public bool AllowHttpForLocalTest { get; set; }
+        [DataMember(Name = "secretsFile", Order = 20)] public string SecretsFile { get; set; }
+        [DataMember(Name = "logDirectory", Order = 21)] public string LogDirectory { get; set; }
+        [DataMember(Name = "logRetentionDays", Order = 22)] public int LogRetentionDays { get; set; }
 
         public static Settings Load(string path)
         {
@@ -282,9 +283,9 @@ namespace Nailmania.StockSync
                 Snapshot snapshot = StockValidator.Validate(reader.Read(), _settings.MaxRows);
                 Console.WriteLine("SQL connection: OK");
                 Console.WriteLine("Required SELECT permissions: " + (permissions.RequiredSelect ? "OK" : "MISSING"));
-                Console.WriteLine("Database write permission: " + (permissions.HasWrite ? "UNSAFE" : "NONE"));
+                Console.WriteLine("Unexpected SQL permissions: " + (permissions.HasUnexpectedPermissions ? "FOUND" : "NONE"));
                 Print(snapshot, "Doctor used SELECT only.");
-                return permissions.RequiredSelect && !permissions.HasWrite ? 0 : 3;
+                return permissions.RequiredSelect && !permissions.HasUnexpectedPermissions ? 0 : 3;
             }
             catch (Exception error) { _logger.Error("doctor.failed", error, null); return 1; }
         }
@@ -298,7 +299,7 @@ namespace Nailmania.StockSync
                 Secrets secrets = (!_settings.IntegratedSecurity || transmit) ? SecretStore.Load(_settings, _configPath) : null;
                 SqlStockReader reader = new SqlStockReader(_settings, secrets);
                 PermissionReport permissions = reader.InspectPermissions();
-                if (!permissions.RequiredSelect || permissions.HasWrite)
+                if (!permissions.RequiredSelect || permissions.HasUnexpectedPermissions)
                     throw new InvalidOperationException("SQL principal is not strictly read-only; synchronization refused");
                 Snapshot snapshot = StockValidator.Validate(reader.Read(), _settings.MaxRows);
                 if (!transmit)
@@ -329,6 +330,33 @@ namespace Nailmania.StockSync
         }
     }
 
+    internal enum ServiceStartMode
+    {
+        Loop,
+        LocalDryRun,
+        ServerDryRunOnce
+    }
+
+    internal static class ServiceStartPlan
+    {
+        public static ServiceStartMode Parse(string[] args)
+        {
+            if (args == null || args.Length == 0) return ServiceStartMode.Loop;
+            if (args.Length != 1) throw new ArgumentException("The service accepts at most one start argument");
+            string value = (args[0] ?? string.Empty).Trim().ToLowerInvariant();
+            if (value == "local-dry-run") return ServiceStartMode.LocalDryRun;
+            if (value == "server-dry-run-once") return ServiceStartMode.ServerDryRunOnce;
+            throw new ArgumentException("Unknown service start argument: " + value);
+        }
+
+        public static bool ShouldTransmit(ServiceStartMode mode, bool transmitEnabled)
+        {
+            if (mode == ServiceStartMode.LocalDryRun) return false;
+            if (mode == ServiceStartMode.ServerDryRunOnce) return true;
+            return transmitEnabled;
+        }
+    }
+
     internal sealed class StockSyncService : ServiceBase
     {
         private readonly string _configPath;
@@ -345,7 +373,10 @@ namespace Nailmania.StockSync
 
         protected override void OnStart(string[] args)
         {
-            _worker = new Thread(Loop);
+            ServiceStartMode mode = ServiceStartPlan.Parse(args);
+            _worker = mode == ServiceStartMode.Loop
+                ? new Thread(Loop)
+                : new Thread(new ThreadStart(delegate { RunOneShot(mode); }));
             _worker.IsBackground = true;
             _worker.Start();
         }
@@ -353,7 +384,32 @@ namespace Nailmania.StockSync
         protected override void OnStop()
         {
             _stop.Set();
-            if (_worker != null) _worker.Join(TimeSpan.FromSeconds(25));
+            if (_worker != null && _worker != Thread.CurrentThread) _worker.Join(TimeSpan.FromSeconds(25));
+        }
+
+        private void RunOneShot(ServiceStartMode mode)
+        {
+            try
+            {
+                Settings settings = Settings.Load(_configPath);
+                Logger logger = new Logger(settings.ResolveLogDirectory(_configPath), settings.LogRetentionDays);
+                ConnectorRunner runner = new ConnectorRunner(settings, _configPath, logger);
+                runner.RunOnce(ServiceStartPlan.ShouldTransmit(mode, settings.TransmitEnabled));
+            }
+            catch (Exception error)
+            {
+                try { EventLog.WriteEntry(Program.ServiceNameValue, SafeText.OneLine(error.Message, 500), EventLogEntryType.Error); }
+                catch { }
+            }
+            finally
+            {
+                try { Stop(); }
+                catch (Exception error)
+                {
+                    try { EventLog.WriteEntry(Program.ServiceNameValue, SafeText.OneLine(error.Message, 500), EventLogEntryType.Error); }
+                    catch { }
+                }
+            }
         }
 
         private void Loop()
@@ -374,7 +430,7 @@ namespace Nailmania.StockSync
             ConnectorRunner runner = new ConnectorRunner(settings, _configPath, logger);
             while (!_stop.WaitOne(0))
             {
-                runner.RunOnce(true);
+                runner.RunOnce(ServiceStartPlan.ShouldTransmit(ServiceStartMode.Loop, settings.TransmitEnabled));
                 if (_stop.WaitOne(TimeSpan.FromSeconds(settings.PollSeconds))) break;
             }
         }

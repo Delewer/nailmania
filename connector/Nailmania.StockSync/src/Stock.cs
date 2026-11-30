@@ -84,7 +84,7 @@ namespace Nailmania.StockSync
     internal sealed class PermissionReport
     {
         public bool RequiredSelect;
-        public bool HasWrite;
+        public bool HasUnexpectedPermissions;
     }
 
     internal sealed class SqlStockReader
@@ -103,6 +103,154 @@ GROUP BY g.ID, g.Code
 ORDER BY g.Code, g.ID;";
 
         private const string PermissionSql = @"
+SET NOCOUNT ON;
+DECLARE @unsafe bit = 0;
+
+-- Reject custom roles. Windows service tokens normally contain unavoidable
+-- Windows groups, so those identities are allowed here; any permissions they
+-- contribute are still caught by the effective-permission allowlists below.
+IF EXISTS (
+  SELECT 1
+  FROM sys.login_token
+  WHERE type = N'SERVER ROLE'
+    AND name <> N'public'
+) SET @unsafe = 1;
+
+IF EXISTS (
+  SELECT 1
+  FROM sys.user_token
+  WHERE type IN (N'ROLE', N'DATABASE ROLE', N'APPLICATION ROLE')
+    AND name <> N'public'
+) SET @unsafe = 1;
+
+-- CONNECT SQL and VIEW ANY DATABASE are the normal public-role baseline.
+IF EXISTS (
+  SELECT 1
+  FROM sys.fn_my_permissions(NULL, N'SERVER')
+  WHERE permission_name NOT IN (N'CONNECT SQL', N'VIEW ANY DATABASE')
+) SET @unsafe = 1;
+
+-- A granular IMPERSONATE grant on another login can bypass otherwise narrow
+-- database permissions without appearing in the server-scope list above.
+IF EXISTS (
+  SELECT 1
+  FROM sys.server_principals AS principal_info
+  WHERE principal_info.type IN (N'S', N'U', N'G', N'C', N'K')
+    AND principal_info.sid <> SUSER_SID()
+    AND HAS_PERMS_BY_NAME(principal_info.name, N'LOGIN', N'IMPERSONATE') = 1
+) SET @unsafe = 1;
+
+IF EXISTS (
+  SELECT 1
+  FROM sys.databases
+  WHERE database_id > 4
+    AND name <> DB_NAME()
+    AND HAS_DBACCESS(name) = 1
+) SET @unsafe = 1;
+
+-- Public can also contribute two metadata-only Always Encrypted definition
+-- permissions on supported SQL Server versions. No other database-scope
+-- permission is required by the connector.
+IF EXISTS (
+  SELECT 1
+  FROM sys.fn_my_permissions(NULL, N'DATABASE')
+  WHERE permission_name NOT IN (
+    N'CONNECT',
+    N'VIEW ANY COLUMN ENCRYPTION KEY DEFINITION',
+    N'VIEW ANY COLUMN MASTER KEY DEFINITION'
+  )
+) SET @unsafe = 1;
+
+-- Likewise reject granular impersonation of another database principal.
+IF EXISTS (
+  SELECT 1
+  FROM sys.database_principals AS principal_info
+  WHERE principal_info.type IN (N'S', N'U', N'G', N'C', N'K', N'E', N'X')
+    AND principal_info.sid <> SUSER_SID()
+    AND HAS_PERMS_BY_NAME(principal_info.name, N'USER', N'IMPERSONATE') = 1
+) SET @unsafe = 1;
+
+-- The allowlisted column grants require no schema-level permission.
+IF EXISTS (
+  SELECT 1
+  FROM sys.schemas AS schema_info
+  CROSS APPLY sys.fn_my_permissions(
+    QUOTENAME(schema_info.name), N'SCHEMA'
+  ) AS permission_info
+  WHERE schema_info.name NOT IN (N'sys', N'INFORMATION_SCHEMA')
+) SET @unsafe = 1;
+
+-- Reject SELECT on any non-table/view user object and every non-SELECT user
+-- object permission (ALTER, CONTROL, EXECUTE, DML, REFERENCES, and so on).
+IF EXISTS (
+  SELECT 1
+  FROM sys.objects AS object_info
+  JOIN sys.schemas AS schema_info
+    ON schema_info.schema_id = object_info.schema_id
+  CROSS APPLY sys.fn_my_permissions(
+    QUOTENAME(schema_info.name) + N'.' + QUOTENAME(object_info.name),
+    N'OBJECT'
+  ) AS permission_info
+  WHERE object_info.is_ms_shipped = 0
+    AND (
+      permission_info.permission_name <> N'SELECT'
+      OR object_info.type NOT IN (N'U', N'V')
+    )
+) SET @unsafe = 1;
+
+-- Table/view SELECT is checked column-by-column so an object/schema/database
+-- grant cannot silently widen the nine-column allowlist.
+IF EXISTS (
+  SELECT 1
+  FROM sys.objects AS object_info
+  JOIN sys.schemas AS schema_info
+    ON schema_info.schema_id = object_info.schema_id
+  JOIN sys.columns AS column_info
+    ON column_info.object_id = object_info.object_id
+  WHERE object_info.is_ms_shipped = 0
+    AND object_info.type IN (N'U', N'V')
+    AND HAS_PERMS_BY_NAME(
+          QUOTENAME(schema_info.name) + N'.' + QUOTENAME(object_info.name),
+          N'OBJECT', N'SELECT', column_info.name, N'COLUMN'
+        ) = 1
+    AND NOT (
+      (schema_info.name = N'dbo' AND object_info.name = N'Goods'
+        AND column_info.name IN (N'ID', N'Code', N'Deleted'))
+      OR (schema_info.name = N'dbo' AND object_info.name = N'Store'
+        AND column_info.name IN (N'ObjectID', N'GoodID', N'Qtty'))
+      OR (schema_info.name = N'dbo' AND object_info.name = N'Objects'
+        AND column_info.name IN (N'ID', N'Name', N'Deleted'))
+    )
+) SET @unsafe = 1;
+
+-- Object-level inspection can miss a permission granted on only one column.
+-- UPDATE, REFERENCES, and UNMASK are the additional column permissions
+-- supported by SQL Server, so reject all three on every visible user column.
+IF EXISTS (
+  SELECT 1
+  FROM sys.objects AS object_info
+  JOIN sys.schemas AS schema_info
+    ON schema_info.schema_id = object_info.schema_id
+  JOIN sys.columns AS column_info
+    ON column_info.object_id = object_info.object_id
+  WHERE object_info.is_ms_shipped = 0
+    AND object_info.type IN (N'U', N'V')
+    AND (
+      HAS_PERMS_BY_NAME(
+        QUOTENAME(schema_info.name) + N'.' + QUOTENAME(object_info.name),
+        N'OBJECT', N'UPDATE', column_info.name, N'COLUMN'
+      ) = 1
+      OR HAS_PERMS_BY_NAME(
+        QUOTENAME(schema_info.name) + N'.' + QUOTENAME(object_info.name),
+        N'OBJECT', N'REFERENCES', column_info.name, N'COLUMN'
+      ) = 1
+      OR HAS_PERMS_BY_NAME(
+        QUOTENAME(schema_info.name) + N'.' + QUOTENAME(object_info.name),
+        N'OBJECT', N'UNMASK', column_info.name, N'COLUMN'
+      ) = 1
+    )
+) SET @unsafe = 1;
+
 SELECT
   HAS_PERMS_BY_NAME(N'dbo.Goods', N'OBJECT', N'SELECT', N'ID', N'COLUMN'),
   HAS_PERMS_BY_NAME(N'dbo.Goods', N'OBJECT', N'SELECT', N'Code', N'COLUMN'),
@@ -113,16 +261,7 @@ SELECT
   HAS_PERMS_BY_NAME(N'dbo.Objects', N'OBJECT', N'SELECT', N'ID', N'COLUMN'),
   HAS_PERMS_BY_NAME(N'dbo.Objects', N'OBJECT', N'SELECT', N'Name', N'COLUMN'),
   HAS_PERMS_BY_NAME(N'dbo.Objects', N'OBJECT', N'SELECT', N'Deleted', N'COLUMN'),
-  HAS_PERMS_BY_NAME(N'dbo.Goods', N'OBJECT', N'INSERT'),
-  HAS_PERMS_BY_NAME(N'dbo.Goods', N'OBJECT', N'UPDATE'),
-  HAS_PERMS_BY_NAME(N'dbo.Goods', N'OBJECT', N'DELETE'),
-  HAS_PERMS_BY_NAME(N'dbo.Store', N'OBJECT', N'INSERT'),
-  HAS_PERMS_BY_NAME(N'dbo.Store', N'OBJECT', N'UPDATE'),
-  HAS_PERMS_BY_NAME(N'dbo.Store', N'OBJECT', N'DELETE'),
-  HAS_PERMS_BY_NAME(N'dbo.Objects', N'OBJECT', N'INSERT'),
-  HAS_PERMS_BY_NAME(N'dbo.Objects', N'OBJECT', N'UPDATE'),
-  HAS_PERMS_BY_NAME(N'dbo.Objects', N'OBJECT', N'DELETE'),
-  HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'EXECUTE');";
+  @unsafe;";
 
         private readonly Settings _settings;
         private readonly Secrets _secrets;
@@ -167,10 +306,10 @@ SELECT
                 {
                     if (!reader.Read()) throw new InvalidOperationException("permission query returned no row");
                     bool select = true;
-                    bool write = false;
+                    bool unexpected = false;
                     for (int index = 0; index < 9; index++) select = select && Convert.ToInt32(reader.GetValue(index), CultureInfo.InvariantCulture) == 1;
-                    for (int index = 9; index < 19; index++) write = write || Convert.ToInt32(reader.GetValue(index), CultureInfo.InvariantCulture) == 1;
-                    return new PermissionReport { RequiredSelect = select, HasWrite = write };
+                    for (int index = 9; index < reader.FieldCount; index++) unexpected = unexpected || Convert.ToInt32(reader.GetValue(index), CultureInfo.InvariantCulture) == 1;
+                    return new PermissionReport { RequiredSelect = select, HasUnexpectedPermissions = unexpected };
                 }
             }
         }

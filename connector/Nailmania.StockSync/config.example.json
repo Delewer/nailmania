@@ -9,6 +9,7 @@
   "connectTimeoutSeconds": 5,
   "commandTimeoutSeconds": 15,
   "endpoint": "https://nailmania.md/api/internal/stock-sync",
+  "transmitEnabled": false,
   "agentId": "microinvest-magazin-1",
   "sourceId": "microinvest",
   "pollSeconds": 300,
